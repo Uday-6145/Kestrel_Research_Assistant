@@ -1,38 +1,34 @@
-#  Kestrel Labs Multi-Agent RAG System
+# Kestrel — Multi-Agent RAG with Zero-Hallucination Guardrails
 
-A stateful, multi-agent Retrieval-Augmented Generation (RAG) pipeline built with **LangGraph** to strictly and safely answer questions against Kestrel Labs' internal documentation. 
+**A stateful, multi-agent Retrieval-Augmented Generation pipeline built with LangGraph that answers questions over a research lab's internal documentation — and refuses to answer when the evidence isn't there.**
 
-This system features multi-turn memory, strict hallucination guardrails, publication-date conflict resolution, and programmatic LangSmith evaluations.
+### The problem
+Most RAG systems will confidently answer anything, even when the retrieved context doesn't support a claim. For internal-knowledge tools, that's the failure mode that erodes trust. I set out to build a system where "I don't know" is a first-class, enforced outcome — not an accident.
 
-### 📊 Observability & Traces
-**LangSmith Trace Link:** `[https://smith.langchain.com/public/aaf5aaf9-5fca-420b-a07b-b755684a04a4/t]`
-*(Reviewer: Click the link above to view the 15-question dataset evaluation and runtime traces)*
+### Architecture
+I orchestrated four specialized agents as a stateful LangGraph, each with a single responsibility:
 
----
+- **Router** — Classifies intent (casual chat vs. research) and resolves ambiguous pronouns using multi-turn memory, reformulating follow-ups into standalone queries before anything hits retrieval.
+- **Retriever** — Runs semantic search against a local ChromaDB vector store using `sentence-transformers` (all-MiniLM-L6-v2) embeddings.
+- **Verifier** — A dedicated critic node that compares retrieved chunks against the query and issues a strict verdict: `supported`, `partially_supported`, `conflicting_evidence`, or `insufficient_evidence`. It also performs publication-date conflict resolution when sources disagree.
+- **Synthesizer** — Generates the final answer with strict inline `[chunk_id]` citations. When the Verifier returns `insufficient_evidence`, the Synthesizer hits a hard-coded bypass and refuses the prompt entirely.
 
-## 🏗️ Architecture Overviewx
-The pipeline routes user queries through a specialized graph of agents to ensure high-fidelity answers without hallucination. For a complete visual flowchart and orchestration details, see `design_document.md`.
+### Zero-hallucination guardrails
+The core design decision: hallucination is prevented structurally, not asked for in a prompt. An `insufficient_evidence` verdict is a hard gate that short-circuits generation, giving **100% refusal on unsupported queries**. Every supported answer carries inline chunk-level citations, and date-based conflict resolution keeps the system from treating stale sources as current.
 
-1. **Router:** Classifies intent (casual chat vs. research) and resolves ambiguous pronouns using multi-turn memory.
-2. **Retriever:** Queries a local `ChromaDB` vector store using `sentence-transformers`.
-3. **Verifier:** A critic node that compares retrieved chunks against the query and issues a strict verdict (`supported`, `partially_supported`, `conflicting_evidence`, or `insufficient_evidence`). It also handles date-based conflict resolution.
-4. **Synthesizer:** Generates the final answer with strict `[chunk_id]` inline citations. If the Verifier issues an `insufficient_evidence` verdict, the Synthesizer executes a hard-coded bypass to refuse the prompt entirely, ensuring 100% zero-hallucination on unsupported queries.
+### Evaluation
+I built a programmatic LangSmith evaluation over a 15-question dataset with public, inspectable traces:
+- **80% verdict accuracy** — the Verifier reliably distinguishes supported from unsupported claims.
+- Full runtime traces published for reviewer inspection.
+- Citation recall is currently **46.7%** and is my active next milestone (see roadmap).
 
----
+### Engineering decisions that mattered
+- **Latency:** Initial runs on open models exceeded 35s per research query. Migrating generation to Groq's LPU engine with bounded exponential backoff (`max_retries=5` on HTTP 429) brought the full 15-question eval to ~298s end-to-end.
+- **Robust citation parsing:** The LLM intermittently emitted non-standard bracket formats (including Unicode `【 】`), breaking strict regex extraction. I upgraded the Synthesizer to handle Western brackets, CJK brackets, and boundary-separated tags.
+- **Conversational grounding:** Standalone query reformulation in the Router fixed multi-turn pronoun resolution before it could corrupt retrieval.
 
-## 📂 Repository Structure
-This repository is structured according to the Kestrel Labs submission specifications:
+### Roadmap
+Citation recall is the clear next lever. The path forward: tighten chunk-boundary alignment so cited spans map cleanly to source passages, expand bracket normalization into a dedicated post-processing pass, and grow the eval set beyond 15 questions to stabilize the metric.
 
-```text
-/
-├── .env.example                 # Template for required environment variables
-├── .gitignore                   # Ignores sensitive keys and local ChromaDB
-├── README.md                    # Setup and execution instructions (This file)
-├── design_document.md           # Architecture diagram and orchestration rationale
-├── corpus.jsonl                 # The original, unchanged Kestrel documentation
-├── kestrel_agent_notebook.ipynb # The primary pipeline and evaluation code
-└── results/                     # Programmatic benchmark outputs
-    ├── eval_questions.jsonl
-    ├── eval_results.jsonl
-    ├── metrics_summary.json
-    └── improvement.md
+### Stack
+LangGraph · ChromaDB · sentence-transformers · Groq (gpt-oss-120b) · LangSmith · Python
