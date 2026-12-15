@@ -1,0 +1,8 @@
+# all-MiniLM-L6-v2 comes from chromadb's ONNX build, so torch is not installed.
+chromadb==1.5.9
+fastapi==0.168.1
+langchain-core==0.3.86
+langchain-groq==0.3.8
+langgraph==0.6.11
+pydantic==2.14.4
+uvicorn==0.57.0
