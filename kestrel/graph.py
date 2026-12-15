@@ -7,7 +7,13 @@ from langchain_groq import ChatGroq
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from kestrel.config import GROQ_MODEL, groq_api_key
+from kestrel.config import (
+    GROQ_MODEL,
+    HISTORY_CHARS,
+    HISTORY_TURNS,
+    MAX_QUESTION_CHARS,
+    groq_api_key,
+)
 from kestrel.nodes import KestrelState, make_nodes
 
 log = logging.getLogger(__name__)
@@ -74,15 +80,24 @@ def get_agent():
 
 def history_messages(history: list[dict] | None, question: str) -> list[tuple[str, str]]:
     messages = []
-    for turn in (history or [])[-6:]:
-        role = str(turn.get("role") or "user")
+    for turn in (history or [])[-HISTORY_TURNS:]:
+        role = str(turn.get("role") or "").strip().lower()
         if role not in ("user", "assistant"):
-            role = "user"
-        text = str(turn.get("text") or "").strip()
+            continue
+        text = plain_text(str(turn.get("text") or ""), HISTORY_CHARS)
         if text:
-            messages.append((role, text[:800]))
-    messages.append(("user", question))
+            messages.append((role, text))
+    messages.append(("user", plain_text(question, MAX_QUESTION_CHARS)))
     return messages
+
+
+def plain_text(value: str, limit: int) -> str:
+    """Keep the characters a person typed. Drop control characters."""
+    kept = []
+    for ch in value:
+        if ch in ("\n", "\t") or ord(ch) >= 32:
+            kept.append(ch)
+    return "".join(kept).strip()[:limit]
 
 
 def answer_question(question: str, history: list[dict] | None = None, thread_id: str | None = None) -> dict:

@@ -4,7 +4,7 @@ I built a small research assistant over the lab docs. It searches the corpus, ch
 
 ## Live demo
 
-The page is at https://kestrel-3cfe.apps.grok.bot.
+The live demo is [https://kestrel-3cfe.apps.grok.bot](https://kestrel-3cfe.apps.grok.bot). It allows five questions a minute from one address, and 300 questions a day in total.
 
 Ask what a Beacon is. The answer should cite a chunk id. Ask about the Friday cafeteria menu. That is not in the docs, so it should refuse.
 

@@ -37,10 +37,13 @@ from pydantic import BaseModel, Field
 
 from kestrel.config import (
     CORPUS_PATH,
-    GLOBAL_LIMIT,
+    DAILY_CAP,
+    DAY_SECONDS,
+    HISTORY_CHARS,
+    HISTORY_TURNS,
+    IP_LIMIT,
+    IP_WINDOW_SECONDS,
     MAX_QUESTION_CHARS,
-    RATE_LIMIT,
-    RATE_WINDOW_SECONDS,
     model_ready,
 )
 from kestrel.graph import answer_question, configure
@@ -67,7 +70,7 @@ PAGE = (Path(__file__).resolve().parent / "templates" / "index.html").read_text(
 
 _ask_lock = threading.Lock()
 _ip_hits: dict[str, list[float]] = {}
-_global_hits: list[float] = []
+_daily_hits: list[float] = []
 
 
 class HistoryTurn(BaseModel):
@@ -80,22 +83,40 @@ class ChatIn(BaseModel):
     history: list[HistoryTurn] = []
 
 
-def _prune(times: list[float], now: float) -> list[float]:
-    return [stamp for stamp in times if now - stamp < RATE_WINDOW_SECONDS]
+def _recent(times: list[float], now: float, window: float) -> list[float]:
+    return [stamp for stamp in times if now - stamp < window]
 
 
-def allow(ip: str) -> bool:
-    global _global_hits
+def allow_groq_call(ip: str) -> bool:
+    """Count a Groq call. Five per address each minute, and 300 for everyone each day."""
+    global _daily_hits
     now = time.time()
-    _global_hits = _prune(_global_hits, now)
-    bucket = _prune(_ip_hits.get(ip, []), now)
-    if len(_global_hits) >= GLOBAL_LIMIT or len(bucket) >= RATE_LIMIT:
+    _daily_hits = _recent(_daily_hits, now, DAY_SECONDS)
+    bucket = _recent(_ip_hits.get(ip, []), now, IP_WINDOW_SECONDS)
+    if len(_daily_hits) >= DAILY_CAP or len(bucket) >= IP_LIMIT:
         _ip_hits[ip] = bucket
         return False
     bucket.append(now)
-    _global_hits.append(now)
+    _daily_hits.append(now)
     _ip_hits[ip] = bucket
     return True
+
+
+def clean_history(turns: list[HistoryTurn]) -> list[dict]:
+    """Keep only the last few user or assistant turns, as plain text."""
+    cleaned = []
+    for turn in turns[-HISTORY_TURNS:]:
+        role = turn.role.strip().lower()
+        if role not in ("user", "assistant"):
+            continue
+        text = []
+        for ch in turn.text:
+            if ch in ("\n", "\t") or ord(ch) >= 32:
+                text.append(ch)
+        plain = "".join(text).strip()[:HISTORY_CHARS]
+        if plain:
+            cleaned.append({"role": role, "text": plain})
+    return cleaned
 
 
 def client_ip(request: Request) -> str:
@@ -140,13 +161,9 @@ def status():
 
 
 def run_chat(body: ChatIn, request: Request):
-    if request.headers.get("x-kestrel") != "1":
-        return JSONResponse(
-            {"error": "This chat only accepts requests from the page."},
-            status_code=400,
-        )
-
     question = body.question.strip()
+    if len(question) > MAX_QUESTION_CHARS:
+        question = question[:MAX_QUESTION_CHARS]
     if not question:
         return JSONResponse({"error": "Ask a question about the Kestrel docs."}, status_code=400)
     if not model_ready():
@@ -156,18 +173,13 @@ def run_chat(body: ChatIn, request: Request):
         )
 
     ip = client_ip(request)
-    if not allow(ip):
+    if not allow_groq_call(ip):
         return JSONResponse(
-            {"error": "Too many questions in a short time. Wait a few minutes and try again."},
+            {"error": "Too many questions. Wait a minute, or try again tomorrow."},
             status_code=429,
         )
 
-    history = []
-    for turn in body.history[-6:]:
-        history.append({
-            "role": turn.role,
-            "text": turn.text[:MAX_QUESTION_CHARS],
-        })
+    history = clean_history(body.history)
 
     try:
         with _ask_lock:

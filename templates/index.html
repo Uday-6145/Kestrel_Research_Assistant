@@ -163,7 +163,7 @@
       try {
         const res = await fetch("/chat", {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-Kestrel": "1" },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ question: question, history: prior })
         });
         const data = await res.json();

@@ -15,11 +15,14 @@ TOP_K = 5
 # Hybrid search looks at every chunk, then keeps this many.
 RETRIEVE_K = 5
 
-# A public link can call Groq, so one visitor only gets so many questions.
+# A public link can call Groq, so the server counts calls itself.
 MAX_QUESTION_CHARS = 800
-RATE_LIMIT = 30
-RATE_WINDOW_SECONDS = 10 * 60
-GLOBAL_LIMIT = 80
+IP_LIMIT = 5
+IP_WINDOW_SECONDS = 60
+DAILY_CAP = 300
+DAY_SECONDS = 24 * 60 * 60
+HISTORY_TURNS = 6
+HISTORY_CHARS = 500
 
 
 def hybrid_alpha() -> float:
