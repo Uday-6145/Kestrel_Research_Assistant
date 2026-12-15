@@ -1,21 +1,41 @@
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 ROOT = Path(__file__).resolve().parent.parent
-CORPUS_PATH = Path(os.environ.get("KESTREL_CORPUS", ROOT / "corpus.jsonl"))
+
+# Local runs can keep the key in .env. The file is not committed.
+load_dotenv(ROOT / ".env")
+
+CORPUS_PATH = Path(os.getenv("KESTREL_CORPUS", str(ROOT / "corpus.jsonl")))
 
 GROQ_MODEL = "openai/gpt-oss-120b"
 TOP_K = 5
+# Hybrid search looks at every chunk, then keeps this many.
+RETRIEVE_K = 5
 
-# A public link can call Groq, so a single visitor only gets so many questions.
+# A public link can call Groq, so one visitor only gets so many questions.
 MAX_QUESTION_CHARS = 800
 RATE_LIMIT = 30
 RATE_WINDOW_SECONDS = 10 * 60
 GLOBAL_LIMIT = 80
 
 
+def hybrid_alpha() -> float:
+    """Weight on the vector score. The rest goes to BM25. 1.0 is vectors only."""
+    raw = os.getenv("KESTREL_HYBRID_ALPHA", "0.7")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.7
+    if value < 0 or value > 1:
+        return 0.7
+    return value
+
+
 def groq_api_key() -> str:
-    key = os.environ.get("GROQ_API_KEY", "").strip()
+    key = os.getenv("GROQ_API_KEY", "").strip()
     if not key:
         raise RuntimeError(
             "GROQ_API_KEY is not set. Add it in the environment and try again."
@@ -24,4 +44,4 @@ def groq_api_key() -> str:
 
 
 def model_ready() -> bool:
-    return bool(os.environ.get("GROQ_API_KEY", "").strip())
+    return bool(os.getenv("GROQ_API_KEY", "").strip())

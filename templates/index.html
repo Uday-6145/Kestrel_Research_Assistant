@@ -99,7 +99,7 @@
 
     async function refreshStatus() {
       try {
-        const res = await fetch("/api/status");
+        const res = await fetch("/health");
         const data = await res.json();
         if (data.model_ready) {
           status.textContent = data.chunks + " chunks indexed.";
@@ -111,7 +111,19 @@
       }
     }
 
-    async function ask(question) {
+    function loadHistory() {
+      try {
+        return JSON.parse(sessionStorage.getItem("kestrel-history") || "[]");
+      } catch (err) {
+        return [];
+      }
+    }
+
+    function saveHistory(items) {
+      sessionStorage.setItem("kestrel-history", JSON.stringify(items.slice(-12)));
+    }
+
+    function addTurn(question, answer) {
       const turn = document.createElement("div");
       turn.className = "turn";
       const q = document.createElement("p");
@@ -119,18 +131,40 @@
       q.textContent = question;
       const a = document.createElement("p");
       a.className = "a";
-      a.textContent = "Checking the docs...";
+      a.textContent = answer;
       turn.append(q, a);
       log.append(turn);
-      turn.scrollIntoView({ block: "nearest" });
+      return a;
+    }
+
+    function showStored() {
+      const items = loadHistory();
+      let i = 0;
+      while (i < items.length) {
+        const user = items[i];
+        const bot = items[i + 1];
+        if (user && user.role === "user") {
+          const answer = bot && bot.role === "assistant" ? bot.text : "";
+          addTurn(user.text, answer);
+        }
+        i += 2;
+      }
+    }
+
+    showStored();
+
+    async function ask(question) {
+      const prior = loadHistory().slice(-6);
+      const a = addTurn(question, "Checking the docs...");
+      a.parentElement.scrollIntoView({ block: "nearest" });
 
       const button = form.querySelector("button");
       button.disabled = true;
       try {
-        const res = await fetch("/api/chat", {
+        const res = await fetch("/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Kestrel": "1" },
-          body: JSON.stringify({ question })
+          body: JSON.stringify({ question: question, history: prior })
         });
         const data = await res.json();
         if (!res.ok) {
@@ -139,6 +173,10 @@
         }
         const cites = data.citations && data.citations.length ? data.citations.join(", ") : "None";
         a.textContent = "Verdict: " + data.verdict + "\nCitations: " + cites + "\n\n" + data.answer;
+        const items = loadHistory();
+        items.push({ role: "user", text: question });
+        items.push({ role: "assistant", text: data.answer });
+        saveHistory(items);
       } catch (err) {
         a.textContent = "The request failed. Try again.";
       } finally {

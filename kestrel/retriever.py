@@ -1,15 +1,23 @@
 import json
 import logging
+import math
 from pathlib import Path
 
 import numpy as np
 
-from kestrel.config import TOP_K
+from kestrel.config import RETRIEVE_K, hybrid_alpha
 
 log = logging.getLogger(__name__)
 
+# Standard BM25 knobs. k1 saturates term frequency. b penalises long chunks.
+BM25_K1 = 1.5
+BM25_B = 0.75
+
 _rows: list[dict] | None = None
 _vectors: np.ndarray | None = None
+_doc_tokens: list[list[str]] | None = None
+_doc_freq: dict[str, int] | None = None
+_avgdl: float = 0.0
 
 
 def load_corpus(path: Path) -> list[dict]:
@@ -49,10 +57,24 @@ def corpus_count(path: Path) -> int:
     return len(load_corpus(path))
 
 
-def _index(path: Path) -> tuple[list[dict], np.ndarray]:
-    global _rows, _vectors
-    if _rows is not None and _vectors is not None:
-        return _rows, _vectors
+def tokenize(text: str) -> list[str]:
+    words = []
+    current = []
+    for ch in text.lower():
+        if ch.isalnum():
+            current.append(ch)
+        elif current:
+            words.append("".join(current))
+            current = []
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def _index(path: Path):
+    global _rows, _vectors, _doc_tokens, _doc_freq, _avgdl
+    if _rows is not None and _vectors is not None and _doc_tokens is not None and _doc_freq is not None:
+        return _rows, _vectors, _doc_tokens, _doc_freq, _avgdl
 
     # Imported here so opening the page does not load the model.
     from kestrel.embed import embed_texts
@@ -63,10 +85,52 @@ def _index(path: Path) -> tuple[list[dict], np.ndarray]:
         raise RuntimeError(
             "The search index is empty after reading the corpus. Refusing to continue."
         )
+
+    doc_tokens = []
+    doc_freq: dict[str, int] = {}
+    for row in rows:
+        tokens = tokenize(str(row["text"]))
+        doc_tokens.append(tokens)
+        for term in set(tokens):
+            doc_freq[term] = doc_freq.get(term, 0) + 1
+    total = 0
+    for tokens in doc_tokens:
+        total += len(tokens)
+    avgdl = total / len(doc_tokens)
+
     _rows = rows
     _vectors = vectors
+    _doc_tokens = doc_tokens
+    _doc_freq = doc_freq
+    _avgdl = avgdl
     log.info("indexed %s chunks from %s", len(rows), path)
-    return rows, vectors
+    return rows, vectors, doc_tokens, doc_freq, avgdl
+
+
+def bm25_scores(query: str, doc_tokens: list[list[str]], doc_freq: dict[str, int], avgdl: float) -> np.ndarray:
+    n_docs = len(doc_tokens)
+    scores = np.zeros(n_docs, dtype=np.float32)
+    for term in tokenize(query):
+        n_q = doc_freq.get(term, 0)
+        if n_q == 0:
+            continue
+        idf = math.log(1 + (n_docs - n_q + 0.5) / (n_q + 0.5))
+        for i, tokens in enumerate(doc_tokens):
+            tf = tokens.count(term)
+            if tf == 0:
+                continue
+            dl = len(tokens) or 1
+            denom = tf + BM25_K1 * (1 - BM25_B + BM25_B * dl / avgdl)
+            scores[i] += idf * (tf * (BM25_K1 + 1)) / denom
+    return scores
+
+
+def stretch(scores: np.ndarray) -> np.ndarray:
+    low = float(scores.min())
+    high = float(scores.max())
+    if high - low < 1e-9:
+        return np.zeros_like(scores)
+    return (scores - low) / (high - low)
 
 
 def _format(row: dict) -> str:
@@ -80,11 +144,29 @@ def _format(row: dict) -> str:
     )
 
 
-def search_docs(path: Path, query: str, k: int = TOP_K) -> str:
-    rows, vectors = _index(path)
+def search_hits(path: Path, query: str, k: int = RETRIEVE_K) -> list[dict]:
+    rows, vectors, doc_tokens, doc_freq, avgdl = _index(path)
     from kestrel.embed import embed_texts
 
     query_vec = embed_texts([query])[0]
-    scores = vectors @ query_vec
-    order = np.argsort(-scores)[:k]
-    return "\n\n".join(_format(rows[int(i)]) for i in order)
+    # Vectors are already unit length, so the dot product is cosine similarity.
+    cosine = vectors @ query_vec
+    lexical = bm25_scores(query, doc_tokens, doc_freq, avgdl)
+    alpha = hybrid_alpha()
+    mixed = alpha * stretch(cosine) + (1 - alpha) * stretch(lexical)
+    order = np.argsort(-mixed)[:k]
+
+    hits = []
+    for i in order:
+        row = rows[int(i)]
+        hits.append({
+            "chunk_id": str(row.get("chunk_id") or ""),
+            "title": str(row.get("title") or ""),
+            "published": str(row.get("published") or ""),
+            "text": str(row.get("text") or ""),
+        })
+    return hits
+
+
+def search_docs(path: Path, query: str, k: int = RETRIEVE_K) -> str:
+    return "\n\n".join(_format(hit) for hit in search_hits(path, query, k))

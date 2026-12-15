@@ -5,7 +5,10 @@ import threading
 import time
 from pathlib import Path
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 log = logging.getLogger("kestrel")
 
 
@@ -41,7 +44,7 @@ from kestrel.config import (
     model_ready,
 )
 from kestrel.graph import answer_question, configure
-from kestrel.retriever import corpus_count, search_docs
+from kestrel.retriever import corpus_count, search_hits
 
 # Count the corpus here, but do not load the embedding model. Chroma's import
 # checks sqlite and pulls a large native stack, and that crashed the host
@@ -52,7 +55,12 @@ except RuntimeError as exc:
     print(f"error: {exc}", file=sys.stderr)
     raise SystemExit(1) from exc
 
-configure(lambda query: search_docs(CORPUS_PATH, query))
+
+def search(query: str) -> list[dict]:
+    return search_hits(CORPUS_PATH, query)
+
+
+configure(search)
 
 app = FastAPI()
 PAGE = (Path(__file__).resolve().parent / "templates" / "index.html").read_text(encoding="utf-8")
@@ -62,8 +70,14 @@ _ip_hits: dict[str, list[float]] = {}
 _global_hits: list[float] = []
 
 
+class HistoryTurn(BaseModel):
+    role: str = ""
+    text: str = ""
+
+
 class ChatIn(BaseModel):
     question: str = Field(max_length=MAX_QUESTION_CHARS)
+    history: list[HistoryTurn] = []
 
 
 def _prune(times: list[float], now: float) -> list[float]:
@@ -111,16 +125,21 @@ def home():
     return HTMLResponse(PAGE)
 
 
-@app.get("/api/status")
-def status():
+@app.get("/health")
+def health():
     return {
+        "status": "ok",
         "chunks": CHUNK_COUNT,
         "model_ready": model_ready(),
     }
 
 
-@app.post("/api/chat")
-def chat(body: ChatIn, request: Request):
+@app.get("/api/status")
+def status():
+    return health()
+
+
+def run_chat(body: ChatIn, request: Request):
     if request.headers.get("x-kestrel") != "1":
         return JSONResponse(
             {"error": "This chat only accepts requests from the page."},
@@ -143,24 +162,39 @@ def chat(body: ChatIn, request: Request):
             status_code=429,
         )
 
+    history = []
+    for turn in body.history[-6:]:
+        history.append({
+            "role": turn.role,
+            "text": turn.text[:MAX_QUESTION_CHARS],
+        })
+
     try:
         with _ask_lock:
-            result = answer_question(question)
-    except RuntimeError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=503)
+            result = answer_question(question, history=history)
     except Exception as exc:
+        # Log the real error. Never send exception text to the browser.
         log.error("answer failed: %s", redacted(exc))
         return JSONResponse(
-            {"error": "The model call failed. Try again in a moment."},
+            {"error": "Something went wrong while answering. Try again in a moment."},
             status_code=502,
         )
 
-    citations = result.get("citations") or []
     return {
         "verdict": result.get("verifier_verdict") or "",
-        "citations": citations,
+        "citations": result.get("citations") or [],
         "answer": result.get("final_answer") or "",
     }
+
+
+@app.post("/chat")
+def chat(body: ChatIn, request: Request):
+    return run_chat(body, request)
+
+
+@app.post("/api/chat")
+def api_chat(body: ChatIn, request: Request):
+    return run_chat(body, request)
 
 
 if __name__ == "__main__":
