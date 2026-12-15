@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kestrel Labs</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1c1915;
+      --muted: #5c564c;
+      --line: #d9d3c7;
+      --paper: #f6f4ef;
+      --card: #fffdf9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Iowan Old Style", Palatino, Georgia, serif;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    main {
+      max-width: 42rem;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem 4rem;
+    }
+    h1 {
+      font-size: 1.7rem;
+      font-weight: 600;
+      margin: 0 0 0.4rem;
+    }
+    .lede, #status {
+      color: var(--muted);
+      line-height: 1.45;
+      margin: 0 0 1rem;
+    }
+    #status { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 0.92rem; }
+    form { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0; }
+    input {
+      flex: 1 1 14rem;
+      font: inherit;
+      padding: 0.65rem 0.75rem;
+      border: 1px solid var(--line);
+      background: var(--card);
+      color: var(--ink);
+    }
+    button, .examples button {
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      font-size: 0.92rem;
+      padding: 0.65rem 0.9rem;
+      border: 1px solid var(--ink);
+      background: var(--ink);
+      color: #fff;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    .examples { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1.25rem; }
+    .examples button {
+      background: transparent;
+      color: var(--ink);
+    }
+    .turn {
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 0.9rem 1rem;
+      margin: 0 0 0.75rem;
+    }
+    .q { margin: 0 0 0.6rem; font-weight: 600; }
+    .a {
+      margin: 0;
+      white-space: pre-wrap;
+      line-height: 1.5;
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      font-size: 0.98rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Kestrel Labs</h1>
+    <p class="lede">Ask a question about the internal docs. Supported answers cite a chunk id. If the docs don't cover it, I refuse.</p>
+    <p id="status">Loading the index...</p>
+    <form>
+      <input name="question" aria-label="Question" autocomplete="off" placeholder="What is a Beacon in Kestrel?" required>
+      <button type="submit">Ask</button>
+    </form>
+    <div class="examples">
+      <button type="button" data-q="What is a Beacon in Kestrel?">What is a Beacon?</button>
+      <button type="button" data-q="What is the cafeteria lunch menu for Kestrel Labs on Fridays?">Friday lunch menu</button>
+    </div>
+    <div id="log"></div>
+  </main>
+  <script>
+    const form = document.querySelector("form");
+    const input = form.querySelector("input");
+    const log = document.querySelector("#log");
+    const status = document.querySelector("#status");
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch("/health");
+        const data = await res.json();
+        if (data.model_ready) {
+          status.textContent = data.chunks + " chunks indexed.";
+        } else {
+          status.textContent = "GROQ_API_KEY is not set on this server yet, so I can't answer. The index is loaded (" + data.chunks + " chunks).";
+        }
+      } catch (err) {
+        status.textContent = "The status check failed.";
+      }
+    }
+
+    function loadHistory() {
+      try {
+        return JSON.parse(sessionStorage.getItem("kestrel-history") || "[]");
+      } catch (err) {
+        return [];
+      }
+    }
+
+    function saveHistory(items) {
+      sessionStorage.setItem("kestrel-history", JSON.stringify(items.slice(-12)));
+    }
+
+    function addTurn(question, answer) {
+      const turn = document.createElement("div");
+      turn.className = "turn";
+      const q = document.createElement("p");
+      q.className = "q";
+      q.textContent = question;
+      const a = document.createElement("p");
+      a.className = "a";
+      a.textContent = answer;
+      turn.append(q, a);
+      log.append(turn);
+      return a;
+    }
+
+    function showStored() {
+      const items = loadHistory();
+      let i = 0;
+      while (i < items.length) {
+        const user = items[i];
+        const bot = items[i + 1];
+        if (user && user.role === "user") {
+          const answer = bot && bot.role === "assistant" ? bot.text : "";
+          addTurn(user.text, answer);
+        }
+        i += 2;
+      }
+    }
+
+    showStored();
+
+    async function ask(question) {
+      const prior = loadHistory().slice(-6);
+      const a = addTurn(question, "Checking the docs...");
+      a.parentElement.scrollIntoView({ block: "nearest" });
+
+      const button = form.querySelector("button");
+      button.disabled = true;
+      try {
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Kestrel": "1" },
+          body: JSON.stringify({ question: question, history: prior })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          a.textContent = data.error || "Request failed.";
+          return;
+        }
+        const cites = data.citations && data.citations.length ? data.citations.join(", ") : "None";
+        a.textContent = "Verdict: " + data.verdict + "\nCitations: " + cites + "\n\n" + data.answer;
+        const items = loadHistory();
+        items.push({ role: "user", text: question });
+        items.push({ role: "assistant", text: data.answer });
+        saveHistory(items);
+      } catch (err) {
+        a.textContent = "The request failed. Try again.";
+      } finally {
+        button.disabled = false;
+        input.focus();
+      }
+    }
+
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const question = input.value.trim();
+      if (!question) return;
+      input.value = "";
+      ask(question);
+    });
+
+    document.querySelectorAll(".examples button").forEach(function (button) {
+      button.addEventListener("click", function () {
+        ask(button.dataset.q);
+      });
+    });
+
+    refreshStatus();
+  </script>
+</body>
+</html>
