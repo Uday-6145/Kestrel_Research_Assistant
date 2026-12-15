@@ -41,15 +41,18 @@ from kestrel.config import (
     model_ready,
 )
 from kestrel.graph import answer_question, configure
-from kestrel.retriever import build_collection, search_docs
+from kestrel.retriever import corpus_count, search_docs
 
+# Count the corpus here, but do not load the embedding model. Chroma's import
+# checks sqlite and pulls a large native stack, and that crashed the host
+# function before the page could render.
 try:
-    COLLECTION = build_collection(CORPUS_PATH)
+    CHUNK_COUNT = corpus_count(CORPUS_PATH)
 except RuntimeError as exc:
     print(f"error: {exc}", file=sys.stderr)
     raise SystemExit(1) from exc
 
-configure(lambda query: search_docs(COLLECTION, query))
+configure(lambda query: search_docs(CORPUS_PATH, query))
 
 app = FastAPI()
 PAGE = (Path(__file__).resolve().parent / "templates" / "index.html").read_text(encoding="utf-8")
@@ -111,7 +114,7 @@ def home():
 @app.get("/api/status")
 def status():
     return {
-        "chunks": COLLECTION.count(),
+        "chunks": CHUNK_COUNT,
         "model_ready": model_ready(),
     }
 
