@@ -1,34 +1,75 @@
-# Kestrel — Multi-Agent RAG with Zero-Hallucination Guardrails
+# Kestrel
 
-**A stateful, multi-agent Retrieval-Augmented Generation pipeline built with LangGraph that answers questions over a research lab's internal documentation — and refuses to answer when the evidence isn't there.**
+I built a small research assistant over the lab docs. It searches the corpus, checks whether the chunks actually answer the question, and refuses when they do not.
 
-### The problem
-Most RAG systems will confidently answer anything, even when the retrieved context doesn't support a claim. For internal-knowledge tools, that's the failure mode that erodes trust. I set out to build a system where "I don't know" is a first-class, enforced outcome — not an accident.
+## Live demo
 
-### Architecture
-I orchestrated four specialized agents as a stateful LangGraph, each with a single responsibility:
+The page is at https://kestrel-3cfe.apps.grok.bot. Right now it opens only for people who sign in to Grok Bot and have access. I still need to switch it to Public so the placement team can open the link with no account.
 
-- **Router** — Classifies intent (casual chat vs. research) and resolves ambiguous pronouns using multi-turn memory, reformulating follow-ups into standalone queries before anything hits retrieval.
-- **Retriever** — Runs semantic search against a local ChromaDB vector store using `sentence-transformers` (all-MiniLM-L6-v2) embeddings.
-- **Verifier** — A dedicated critic node that compares retrieved chunks against the query and issues a strict verdict: `supported`, `partially_supported`, `conflicting_evidence`, or `insufficient_evidence`. It also performs publication-date conflict resolution when sources disagree.
-- **Synthesizer** — Generates the final answer with strict inline `[chunk_id]` citations. When the Verifier returns `insufficient_evidence`, the Synthesizer hits a hard-coded bypass and refuses the prompt entirely.
+Ask what a Beacon is. The answer should cite a chunk id. Ask about the Friday cafeteria menu. That is not in the docs, so it should refuse.
 
-### Zero-hallucination guardrails
-The core design decision: hallucination is prevented structurally, not asked for in a prompt. An `insufficient_evidence` verdict is a hard gate that short-circuits generation, giving **100% refusal on unsupported queries**. Every supported answer carries inline chunk-level citations, and date-based conflict resolution keeps the system from treating stale sources as current.
+## Run locally
 
-### Evaluation
-I built a programmatic LangSmith evaluation over a 15-question dataset with public, inspectable traces:
-- **80% verdict accuracy** — the Verifier reliably distinguishes supported from unsupported claims.
-- Full runtime traces published for reviewer inspection.
-- Citation recall is currently **46.7%** and is my active next milestone (see roadmap).
+I start from the repo root.
 
-### Engineering decisions that mattered
-- **Latency:** Initial runs on open models exceeded 35s per research query. Migrating generation to Groq's LPU engine with bounded exponential backoff (`max_retries=5` on HTTP 429) brought the full 15-question eval to ~298s end-to-end.
-- **Robust citation parsing:** The LLM intermittently emitted non-standard bracket formats (including Unicode `【 】`), breaking strict regex extraction. I upgraded the Synthesizer to handle Western brackets, CJK brackets, and boundary-separated tags.
-- **Conversational grounding:** Standalone query reformulation in the Router fixed multi-turn pronoun resolution before it could corrupt retrieval.
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
 
-### Roadmap
-Citation recall is the clear next lever. The path forward: tighten chunk-boundary alignment so cited spans map cleanly to source passages, expand bracket normalization into a dedicated post-processing pass, and grow the eval set beyond 15 questions to stabilize the metric.
+I put my Groq key in `.env` as `GROQ_API_KEY`. I do not commit that file. Then:
 
-### Stack
-LangGraph · ChromaDB · sentence-transformers · Groq (gpt-oss-120b) · LangSmith · Python
+```bash
+python app.py
+```
+
+I open http://127.0.0.1:7860. The first question downloads the MiniLM embedding model into `/tmp`. If `corpus.jsonl` is missing or empty, the process stops instead of indexing a placeholder.
+
+`KESTREL_HYBRID_ALPHA` is the weight on the vector score. The rest goes to BM25. I left it at 0.7.
+
+## Run with Docker
+
+```bash
+docker build -t kestrel .
+docker run --env-file .env -p 7860:7860 kestrel
+```
+
+## Architecture
+
+The graph is the same four steps as the notebook.
+
+- Router (`router_node` in `kestrel/nodes.py`). It reads the last few chat turns and rewrites a follow-up into a standalone question, then chooses `research` or `direct_reply`.
+- Retriever (`search_hits` in `kestrel/retriever.py`). It embeds the question with all-MiniLM-L6-v2 and mixes that cosine score with BM25. I keep the top 5 chunks.
+- Verifier (`verifier_node`). It returns `supported`, `partially_supported`, `conflicting_evidence`, or `insufficient_evidence`.
+- Synthesizer (`synthesizer_node`). On `insufficient_evidence` it returns a fixed refusal and does not call the model. Otherwise it writes the answer with `[chunk_id]` citations. If the verdict is `conflicting_evidence`, `date_note` compares the `published` dates in code and tells the model which chunk is newer.
+
+The page keeps the chat in `sessionStorage` and sends the last few turns with the next question. The server does not store the session.
+
+I do not use Chroma here. Its import demands sqlite 3.35 or newer and a large native install, and that crashed the hosted function on startup. The embedding model is still all-MiniLM-L6-v2, loaded with onnxruntime, and I rank with cosine similarity myself.
+
+I did not add a cross-encoder re-ranker. That model needs PyTorch, which is too big for this host. Hybrid search is the ranking step.
+
+Groq calls retry only on HTTP 429 and 5xx (`call_model` in `kestrel/nodes.py`). A 400 or 401 is not retried.
+
+## Evaluation
+
+The previous run is in `result/eval_results.jsonl`. Those rows all store `latency_seconds: 1.5`, which was a placeholder, not a measurement. From that file:
+
+- verdict accuracy: 0.80 (12 of 15)
+- citation recall: 0.467
+- refusal rate on the three unsupported questions (q10, q11, q12): 1.0
+
+I could not re-run the set on this machine. `GROQ_API_KEY` is stored for the hosted app and is not available in this environment, so I do not have new numbers. `python eval_run.py` times each question and writes `result/eval_results_measured.jsonl` when the key is set.
+
+Label fixes in `result/eval_questions.jsonl`:
+
+- q05 asked about incident INC-2025-08 and expected `incident-202508:0` and `rn-3-5:0`. Neither id is a real source for that incident. `incident-202508:0` is not in the corpus, and `rn-3-5:0` is the April 3.5 release notes. I marked the question `insufficient_evidence` with no expected chunks.
+- q08 expected `policy-retention:0` and `rn-4-1:2`. `policy-retention:0` does not exist, and `rn-4-1:2` is about the KQL timeout. The real conflict is `policy-data-retention:5` (30-day cold storage, published 20250901) against `policy-security-compliance:2` (90-day cold storage, published 20240520).
+
+## Tests
+
+```bash
+python -m pytest
+```
