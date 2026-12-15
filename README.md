@@ -4,7 +4,7 @@ I built a small research assistant over the lab docs. It searches the corpus, ch
 
 ## Live demo
 
-The page is at https://kestrel-3cfe.apps.grok.bot. Right now it opens only for people who sign in to Grok Bot and have access. I still need to switch it to Public so the placement team can open the link with no account.
+The page is at https://kestrel-3cfe.apps.grok.bot.
 
 Ask what a Beacon is. The answer should cite a chunk id. Ask about the Friday cafeteria menu. That is not in the docs, so it should refuse.
 
